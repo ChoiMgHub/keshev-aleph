@@ -65,7 +65,60 @@ export function createStudentView() {
       renderResource('세션 목록', sessions, (list) => list.map(sessionText), '표시할 세션이 없습니다.');
       return root;
     },
-    renderDecision() { return '학생 구현 대기: 서버의 판정과 이유를 연결하세요.'; },
+    renderDecision({ status, data, error, appId }) {
+      const root = document.createElement('div');
+      const summary = document.createElement('p');
+      root.append(summary);
+
+      if (status === 'idle') {
+        summary.textContent = '앱을 골라 접속을 요청하세요.';
+        return root;
+      }
+
+      if (status === 'loading') {
+        summary.textContent = appId ? `판정 확인 중 · ${appId}` : '판정 확인 중';
+        return root;
+      }
+
+      if (status === 'error') {
+        const message = error?.message;
+        summary.textContent = message ? `요청 실패: ${message}` : '요청 실패';
+        const note = document.createElement('p');
+        note.textContent = '유효한 접근 판정을 받지 못했습니다.';
+        root.append(note);
+        return root;
+      }
+
+      const labels = {
+        allow: '접근 허용',
+        deny: '접근 거부',
+        challenge: '추가 확인 필요',
+        unknown: '판정 확인 불가',
+      };
+      const decision = status === 'ok' && Object.hasOwn(labels, data?.decision) ? data.decision : 'unknown';
+      summary.textContent = `${labels[decision]}(${decision})`;
+      if (status !== 'ok') return root;
+
+      const details = document.createElement('dl');
+      details.className = 'kv';
+      const checkedAt = data?.checkedAt;
+      const date = typeof checkedAt === 'string' ? new Date(checkedAt) : null;
+      const displayTime = date && !Number.isNaN(date.getTime()) ? date.toLocaleString('ko-KR') : '시각 정보 없음';
+      const rows = [
+        ['대상 앱', data?.appId || appId || '앱 정보 없음'],
+        ['판정 이유', data?.reason || '사유 정보 없음'],
+        ['판정 시각', displayTime],
+      ];
+      for (const [label, value] of rows) {
+        const term = document.createElement('dt');
+        const description = document.createElement('dd');
+        term.textContent = label;
+        description.textContent = value;
+        details.append(term, description);
+      }
+      root.append(details);
+      return root;
+    },
     renderEvents() { return '학생 구현 대기: 본인 접속·XDR 기록을 연결하세요.'; },
     renderStatus() { return '학생 구현 대기: 기기·세션·알림과 연결 점검 상태를 구분하세요.'; },
     renderVulnerabilities() { return '학생 구현 대기: 정확한 설치 버전·OSV 출처·조회 시각·부분 결과·조회 실패를 구분하세요.'; },
