@@ -539,6 +539,76 @@ export function createStudentView() {
       }
       return root;
     },
-    renderAction() { return '학생 구현 대기: 현재 사건·조치·실제 대상·사람 확인·ACK와 원천 효과·unknown을 구분하세요.'; },
+    renderAction({ status, event, actionId, target, receipt, observation, message, confirmationExpiresAt, error }) {
+      const root = document.createElement('div');
+      const receiptMismatch = (event?.id && receipt?.eventId && receipt.eventId !== event.id)
+        || (actionId && receipt?.actionId && receipt.actionId !== actionId);
+      const currentReceipt = receiptMismatch ? null : receipt;
+      const effectConfirmed = status === 'succeeded' && observation?.effectApplied === true
+        && Boolean(observation.observedAt && currentReceipt?.receiptId);
+
+      const states = {
+        idle: ['아직 미실행(idle)', '연동 시스템이 지원하는 조치가 있으면 제공 화면에서 조치를 준비할 수 있습니다.'],
+        loading: ['조치 준비 또는 결과 조회 중(loading)', '조회 결과를 기다리는 중입니다.'],
+        prepared: ['준비됨·미실행(prepared)', '제공 화면에서 실제 대상과 조치, 사람 확인 기한을 확인하세요.'],
+        executing: ['서버에 전달 중(executing)', '서버의 처리 결과를 기다리는 중입니다.'],
+        pending: ['서버 접수·처리 중(pending)', '서버가 요청을 받았습니다(ACK). 연동 시스템의 효과 관측을 기다리는 중입니다.'],
+        succeeded: ['효과 확인(succeeded)', '연동 시스템이 이 조치의 효과를 관측했습니다.'],
+        denied: ['거절(denied)', '연동 시스템이 요청을 거절했습니다.'],
+        failed: ['실패(failed)', '연동 시스템에서 요청 처리 실패를 반환했습니다.'],
+        unknown: ['결과 불명(unknown)', '효과 여부를 확인하려면 제공 화면의 「원천 결과만 재조회」를 직접 누르세요.'],
+        expired: ['확인 기한 지남(expired)', '현재 기록에서 다시 준비하세요.'],
+        error: ['요청 처리 안 됨(error)', '아래 오류 안내를 확인하세요.'],
+      };
+      const shownStatus = receiptMismatch || (status === 'succeeded' && !effectConfirmed) || !Object.hasOwn(states, status)
+        ? 'unknown' : status;
+      const [label, guidance] = states[shownStatus];
+      appendAiText(root, 'p', label);
+      appendAiText(root, 'p', guidance);
+
+      if (event?.id) root.dataset.studentActionEvent = event.id;
+      if (currentReceipt?.requestId) root.dataset.studentActionRequest = currentReceipt.requestId;
+
+      const details = document.createElement('dl');
+      details.className = 'kv';
+      const fields = [
+        ['사건 ID', event?.id],
+        ['근거 ID', event?.evidence?.map(({ id }) => id).filter(Boolean).join(', ')],
+        ['조치 ID', actionId],
+        ['실제 대상 ID', target?.id],
+        ['대상 세대', target?.generation],
+        ['요청 ID', currentReceipt?.requestId],
+        ['접수 ID', currentReceipt?.receiptId],
+        ['결과 버전', currentReceipt?.version],
+      ];
+      if (shownStatus === 'prepared' || shownStatus === 'expired') fields.push(['사람 확인 기한', confirmationExpiresAt]);
+      if (effectConfirmed) fields.push(['관측 시각', observation.observedAt]);
+      for (const [name, value] of fields) {
+        if (value === undefined || value === null || value === '') continue;
+        appendAiText(details, 'dt', name);
+        appendAiText(details, 'dd', String(value));
+      }
+      if (details.childElementCount > 0) root.append(details);
+      if (effectConfirmed) appendAiText(root, 'p', 'effectApplied: true');
+
+      if (receiptMismatch) {
+        appendAiText(root, 'p', '접수 기록의 사건 또는 조치 ID가 현재 요청과 일치하지 않습니다.');
+      }
+      if (shownStatus === 'loading' && ['조치 준비 중 · 미실행', '원천 결과 조회 중'].includes(message)) {
+        appendAiText(root, 'p', message);
+      }
+      const sensitiveText = /\bbearer\s+\S+|\b(?:sk|pk)-[\w-]{8,}|ac-on-[\w-]+|(?:api[ _-]?key|password|token|secret|authorization)\s*[:=]|https?:\/\//i;
+      const safeText = (value) => typeof value === 'string' && value.length <= 500
+        && !/[\r\n]/.test(value) && !sensitiveText.test(value) ? value.trim() : '';
+      const detailMessage = ['error', 'unknown', 'expired'].includes(shownStatus) ? safeText(error?.message) : '';
+      const detailCode = ['error', 'unknown', 'expired'].includes(shownStatus)
+        && typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(error.code) ? error.code : '';
+      if (detailCode || detailMessage) appendAiText(root, 'p', [detailCode, detailMessage].filter(Boolean).join(' · '));
+      if (['idle', 'denied', 'failed'].includes(shownStatus)) {
+        const sourceMessage = safeText(message);
+        if (sourceMessage) appendAiText(root, 'p', sourceMessage);
+      }
+      return root;
+    },
   };
 }
