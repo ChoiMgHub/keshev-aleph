@@ -455,21 +455,87 @@ export function createStudentView() {
     },
     renderExplanation({ event, explanation }) {
       const root = document.createElement('div');
-      if (explanation?.status === 'ok' && event?.id && explanation.data?.summary) {
-        root.dataset.studentExplanationEvent = event.id;
-        appendAiText(root, 'p', `사건 ID ${event.id}`);
-        appendAiText(root, 'p', explanation.data.summary);
-      } else if (explanation?.status === 'error') {
-        const failure = aiFailure(explanation.error);
-        appendAiText(root, 'p', `AI 사건 설명 실패 (${failure.code})`);
-        appendAiText(root, 'p', failure.message || failure.guidance);
+      const status = explanation?.status;
+
+      function showFailure(reason, code = 'ON_AI_INVALID_OUTPUT') {
+        appendAiText(root, 'p', `AI 사건 설명 실패 (${code})`);
+        appendAiText(root, 'p', reason);
         appendAiText(root, 'p', '선택한 보안 기록은 그대로 유지됩니다.');
-      } else if (explanation?.status === 'loading') {
-        appendAiText(root, 'p', 'AI 사건 설명 요청 중');
-      } else if (explanation?.status === 'ok') {
-        appendAiText(root, 'p', 'AI 사건 설명을 확인할 수 없습니다.');
+        return root;
+      }
+
+      function appendList(title, lines) {
+        appendAiText(root, 'h3', title);
+        const list = document.createElement('ul');
+        for (const line of lines) appendAiText(list, 'li', line);
+        root.append(list);
+      }
+
+      if (status === 'error') {
+        const failure = aiFailure(explanation.error);
+        showFailure(failure.message || failure.guidance, failure.code);
+        if (failure.code === 'ON_AI_INVALID_INPUT' && failure.message && failure.message !== failure.guidance) {
+          appendAiText(root, 'p', failure.guidance);
+        }
+        return root;
+      }
+      if (!event) {
+        appendAiText(root, 'p', '보안 기록에서 기록을 먼저 고르세요.');
+        return root;
+      }
+      if (status !== 'ok') {
+        appendAiText(root, 'p', status === 'loading' ? 'AI 사건 설명 요청 중' : '이 기록의 AI 설명을 요청하세요.');
+        return root;
+      }
+
+      const data = explanation.data;
+      if (data?.executed === true) {
+        return showFailure('AI가 조치를 실행했다고 응답해 이 설명을 사용할 수 없습니다.');
+      }
+      if (!event.id || typeof data?.summary !== 'string' || !data.summary.trim()
+        || data.requiresHumanConfirmation !== true || data.executed !== false) {
+        return showFailure('설명 내용이나 조치 실행 상태를 확인할 수 없습니다.');
+      }
+      if (!Array.isArray(event.evidence) || event.evidence.length === 0
+        || !Array.isArray(event.rules) || event.rules.length === 0
+        || !Array.isArray(data.evidenceIds) || data.evidenceIds.length === 0) {
+        return showFailure('설명에 필요한 근거 또는 규칙이 부족합니다.', 'ON_AI_INVALID_INPUT');
+      }
+
+      const evidenceById = new Map(event.evidence.map(({ id, text }) => [id, text]));
+      const matchesEvidence = (ids) => Array.isArray(ids) && ids.length > 0
+        && new Set(ids).size === ids.length && ids.every((id) => evidenceById.has(id));
+      if (!matchesEvidence(data.evidenceIds) || data.evidenceIds.length !== evidenceById.size) {
+        return showFailure('인용된 근거 ID가 선택한 기록의 근거와 일치하지 않아 이 설명을 사용할 수 없습니다.');
+      }
+
+      const supportedActions = event.supportedActions ?? [];
+      const proposals = data.proposals;
+      if (!Array.isArray(proposals) || proposals.some((proposal) =>
+        !supportedActions.includes(proposal?.action) || !matchesEvidence(proposal?.evidenceIds)
+        || typeof proposal.reason !== 'string' || !proposal.reason.trim())) {
+        return showFailure('조치 제안이나 그 근거가 선택한 기록과 일치하지 않습니다.');
+      }
+
+      root.dataset.studentExplanationEvent = event.id;
+      appendAiText(root, 'p', `사건 ID ${event.id}`);
+      appendAiText(root, 'h3', 'AI 설명(참고용)');
+      appendAiText(root, 'p', data.summary);
+      appendList('인용 근거', data.evidenceIds.map((id) => `${id} — ${evidenceById.get(id)}`));
+      appendList('규칙', event.rules.map(({ id, text }) => `${id} — ${text}`));
+
+      const stateFields = [['접속', 'access'], ['세션', 'session'], ['기기', 'device']];
+      const unknownStates = stateFields.filter(([, key]) => event.state?.[key] === 'unknown')
+        .map(([label]) => `${label}: 확인 불가(unknown)`);
+      appendList('확인 불가 상태', unknownStates.length > 0 ? unknownStates : ['없음']);
+
+      if (proposals.length > 0) {
+        appendList('조치 제안', proposals.map(({ action, reason }) => `${action} — ${reason}`));
+        appendAiText(root, 'p', '사람 확인 필요 · 조치 미실행');
       } else {
-        appendAiText(root, 'p', 'AI 사건 설명 요청 전');
+        appendAiText(root, 'h3', '조치 제안');
+        appendAiText(root, 'p', supportedActions.length === 0
+          ? '연동 시스템이 지원하는 조치가 없어 제안이 없습니다.' : 'AI가 제안한 조치가 없습니다.');
       }
       return root;
     },
