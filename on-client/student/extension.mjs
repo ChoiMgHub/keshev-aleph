@@ -119,7 +119,146 @@ export function createStudentView() {
       root.append(details);
       return root;
     },
-    renderEvents() { return '학생 구현 대기: 본인 접속·XDR 기록을 연결하세요.'; },
+    renderEvents({ status, data, error }) {
+      const root = document.createElement('div');
+
+      function appendText(parent, tag, text) {
+        const element = document.createElement(tag);
+        element.textContent = text;
+        parent.append(element);
+        return element;
+      }
+
+      if (status === 'loading') {
+        appendText(root, 'p', '기록을 불러오는 중입니다.');
+        return root;
+      }
+
+      if (status === 'error') {
+        const unverified = ['CONTRACT_MISMATCH', 'ENGINE_RESULT_UNVERIFIED'].includes(error?.code);
+        const title = unverified ? '기록 확인 불가' : '기록을 불러오지 못했습니다';
+        appendText(root, 'p', error?.message ? `${title}: ${error.message}` : `${title}.`);
+        return root;
+      }
+
+      if (status !== 'ok' || !Array.isArray(data)) {
+        appendText(root, 'p', '기록 확인 불가.');
+        return root;
+      }
+
+      if (data.length === 0) {
+        appendText(root, 'p', '표시할 기록이 없습니다.');
+        return root;
+      }
+
+      const kindLabels = { access: '접속 기록', xdr: 'XDR 경보' };
+      const accessLabels = { allowed: '허용됨', denied: '거부됨', unknown: '확인 불가' };
+      const timeFormatter = new Intl.DateTimeFormat('ko-KR', {
+        dateStyle: 'medium', timeStyle: 'medium', timeZone: 'Asia/Seoul',
+      });
+      const events = [...data].sort((left, right) => Date.parse(right.at) - Date.parse(left.at));
+      const appLabel = (appId) => appId || '확인 불가';
+      const filters = document.createElement('div');
+      filters.className = 'event-actions';
+      root.append(filters);
+      const count = appendText(root, 'p', '');
+      const list = document.createElement('ul');
+      root.append(list);
+      const filterDefinitions = [
+        ['기록 종류', (event) => event.kind, (value) => kindLabels[value]],
+        ['업무 앱', (event) => event.appId, appLabel],
+        ['접속 상태', (event) => event.state.access, (value) => accessLabels[value]],
+      ];
+      const sessionLabels = { active: '활성', expired: '만료', revoked: '철회됨', unknown: '확인 불가' };
+      const deviceLabels = { compliant: '보안 기준 충족', noncompliant: '보안 기준 미충족', unknown: '확인 불가' };
+      const controls = filterDefinitions.map(([name, readValue, displayValue]) => {
+        const label = appendText(filters, 'label', `${name} `);
+        const select = document.createElement('select');
+        label.append(select);
+        appendText(select, 'option', '전체').value = 'all';
+        const values = new Set(events.map(readValue).filter(Boolean));
+        for (const value of values) appendText(select, 'option', displayValue(value)).value = value;
+        return { select, readValue };
+      });
+      let openDetail = null;
+
+      function toggleDetail(event, row, button) {
+        const wasOpen = openDetail?.button === button;
+        if (openDetail) {
+          openDetail.section.remove();
+          openDetail.button.setAttribute('aria-expanded', 'false');
+          openDetail = null;
+        }
+        if (wasOpen) return;
+
+        const section = document.createElement('section');
+        section.dataset.studentEventDetail = event.id;
+        appendText(section, 'h4', '기록 상세');
+        const details = document.createElement('dl');
+        details.className = 'kv';
+        const { access, session, device } = event.state;
+        const values = [
+          ['기록 ID', event.id],
+          ['업무 앱', appLabel(event.appId)],
+          ['접속 상태', `${accessLabels[access]}(${access})`],
+          ['세션 상태', `${sessionLabels[session]}(${session})`],
+          ['기기 상태', `${deviceLabels[device]}(${device})`],
+        ];
+        for (const [name, value] of values) {
+          appendText(details, 'dt', name);
+          appendText(details, 'dd', value);
+        }
+        section.append(details);
+
+        const references = document.createElement('div');
+        references.className = 'grid-2';
+        for (const [title, entries] of [['근거', event.evidence], ['규칙', event.rules]]) {
+          const block = document.createElement('div');
+          block.className = 'event-block';
+          appendText(block, 'h5', title);
+          if (entries.length === 0) {
+            appendText(block, 'p', `${title} 정보 없음`);
+          } else {
+            const entryList = document.createElement('ul');
+            for (const entry of entries) appendText(entryList, 'li', `${entry.id} · ${entry.text}`);
+            block.append(entryList);
+          }
+          references.append(block);
+        }
+        section.append(references);
+        row.append(section);
+        button.setAttribute('aria-expanded', 'true');
+        openDetail = { button, section };
+      }
+
+      function renderList() {
+        const visibleEvents = events.filter((event) => controls.every(({ select, readValue }) =>
+          select.selectedIndex === 0 || select.value === readValue(event)));
+        count.textContent = `표시 ${visibleEvents.length}건 / 받은 기록 ${events.length}건`;
+        openDetail = null;
+        list.replaceChildren();
+        if (visibleEvents.length === 0) {
+          appendText(list, 'li', '선택한 조건에 맞는 기록이 없습니다.');
+        }
+        for (const event of visibleEvents) {
+          const row = document.createElement('li');
+          row.className = 'event';
+          row.dataset.studentEventId = event.id;
+          appendText(row, 'h3', event.summary || '요약 정보 없음');
+          appendText(row, 'p', `기록 ${event.id} · ${timeFormatter.format(new Date(event.at))} · ${kindLabels[event.kind]} · 앱 ${appLabel(event.appId)}`);
+          const button = appendText(row, 'button', `${event.id} 상세`);
+          button.type = 'button';
+          button.className = 'btn';
+          button.setAttribute('aria-expanded', 'false');
+          button.addEventListener('click', () => toggleDetail(event, row, button));
+          list.append(row);
+        }
+      }
+
+      for (const { select } of controls) select.addEventListener('change', renderList);
+      renderList();
+      return root;
+    },
     renderStatus() { return '학생 구현 대기: 기기·세션·알림과 연결 점검 상태를 구분하세요.'; },
     renderVulnerabilities() { return '학생 구현 대기: 정확한 설치 버전·OSV 출처·조회 시각·부분 결과·조회 실패를 구분하세요.'; },
     renderAiConnection() { return '학생 구현 대기: 모델 응답 점검과 실제 사건 설명을 구분하고 AI 오류·취소·수동 복구를 안내하세요.'; },
