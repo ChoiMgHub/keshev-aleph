@@ -25,3 +25,9 @@ npm start도 같은 서버를 켭니다. 기본 실행은 실제 회사 시스�
 - 오류 코드별 해결: docs/CONNECTION_TROUBLESHOOT.md
 - 시작 틀 업데이트(내 파일 보존): docs/STARTER_UPDATE.md
 - 실제 회사 시스템(SDP)·앱 안 AI 연결은 담당자가 따로 안내할 때만 씁니다: docs/SDP_HOST_CONNECTION.md, docs/AI_SETUP_GUIDE.md. 이 연결은 앱을 처음 켜고 13~16단계 화면을 만들거나 공식 AI 코드 판정을 받기 위한 전제 조건은 아닙니다. 다만 17단계 이후의 실제 연결과 새 환경 재현은 해당 단계의 기준에 따라 따로 확인합니다.
+
+## 케셰브 학생 실행 안내
+
+케셰브는 직원이 자신의 로그인·기기 상태, 업무 앱 접속 판정, 보안 기록을 확인하는 실습용 보안 앱입니다. 학생 화면은 보안 사건 설명과 조치 상태, 설치 패키지 조회 결과도 표시합니다.
+
+브라우저 화면은 `public/`에, 로컬 앱 서버는 `src/server.mjs`에, 학생 화면 구현은 `student/extension.mjs`에 있습니다. 시작 틀 버전은 `0.2.21`이며 Windows 11, Windows PowerShell 5.1, Node.js `v24.19.0`을 기준으로 예제 실행 절차를 제공합니다. 폴더 위치, 실행 명령, 구성도와 오류별 확인 방법은 [케셰브 학생 실행 설명서](docs/STUDENT_RUNBOOK.md)에 있습니다.
