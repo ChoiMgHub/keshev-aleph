@@ -1,6 +1,347 @@
 // 이 파일은 학생이 같은 프로젝트에서 이어서 구현합니다.
 // 제공 UI를 받은 것만으로 단계 완료를 인정하지 않습니다.
-export function createStudentView() {
+function createPcDashboard(api) {
+  const capacity = 12;
+  const samples = [];
+  const records = [];
+  let previousAttempt = null;
+  let lastMeasuredAt = -Infinity;
+  const titles = ['CPU', '메모리', '디스크 여유', 'Windows 방화벽'];
+  const comparisonUnits = [
+    { label: '사용률', unit: '%p', divisor: 1, digits: 1 },
+    { label: '사용량', unit: 'GiB', divisor: 1024 ** 3, digits: 2 },
+    { label: '여유 공간', unit: 'GiB', divisor: 1024 ** 3, digits: 2 },
+  ];
+  const profiles = { Domain: '도메인', Private: '개인', Public: '공용' };
+  const percent = value => `${value.toFixed(1)}%`;
+  const gibibytes = value => `${(value / 1024 ** 3).toFixed(2)} GiB`;
+  const timeOptions = { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false };
+  const time = new Intl.DateTimeFormat('ko-KR', timeOptions);
+  const preciseTime = new Intl.DateTimeFormat('ko-KR', { ...timeOptions, fractionalSecondDigits: 3 });
+  const dateTime = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'medium' });
+
+  function add(parent, tag, text = '', className = '') {
+    const element = document.createElement(tag);
+    if (text) element.textContent = text;
+    if (className) element.className = className;
+    parent.append(element);
+    return element;
+  }
+
+  const root = document.createElement('section');
+  root.dataset.studentPcDashboard = '';
+  root.setAttribute('aria-label', '케셰브 관제 대시보드');
+  add(root, 'h3', '내 PC 관제 대시보드');
+  add(root, 'p', 'PC 실측 · CPU·메모리·디스크는 직전 조회와 비교합니다. 현재 측정값은 제공 카드 「내 PC 상태」에서 확인할 수 있습니다.', 'muted');
+  const connection = add(root, 'p', '', 'muted');
+  const sdpLabel = add(connection, 'strong', 'SDP 상태 확인 불가', 'tag');
+  add(connection, 'span', ' 업무 앱·보안 기록의 서버 연결 상태입니다.');
+  const demoNotice = add(root, 'p', '', 'muted');
+  demoNotice.hidden = true;
+  add(demoNotice, 'span', '예제 자료', 'tag tag-demo');
+  add(demoNotice, 'span', ' 계정·업무 앱·보안 기록은 실습 예제입니다.');
+
+  const refresh = add(root, 'button', 'PC 상태 조회', 'btn');
+  refresh.type = 'button';
+  const feedback = add(root, 'p', '', 'state');
+  feedback.setAttribute('role', 'status');
+
+  const overview = add(root, 'section');
+  add(overview, 'h4', '상태 요약');
+  const grid = add(overview, 'div', '', 'grid-2');
+  const pairs = [add(grid, 'div', '', 'grid-2'), add(grid, 'div', '', 'grid-2')];
+  const cards = titles.map((title, index) => {
+    const card = add(pairs[Math.floor(index / 2)], 'article', '', 'card');
+    card.dataset.pcMetric = title;
+    add(card, 'h5', title);
+    return { value: add(card, 'strong'), detail: add(card, 'p', '', 'muted'), measured: add(card, 'p', '', 'muted') };
+  });
+
+  const lower = add(root, 'div', '', 'grid-2');
+  const trend = add(lower, 'section', '', 'card');
+  add(trend, 'h4', 'CPU·메모리 실측 추이');
+  const trendHint = add(trend, 'p', '', 'muted');
+  const chart = add(trend, 'canvas', '', 'start-picture-image');
+  chart.width = 720;
+  chart.height = 180;
+  chart.setAttribute('aria-hidden', 'true');
+  const sampleDetails = add(trend, 'details');
+  add(sampleDetails, 'summary', '측정값 표로 보기');
+  const sampleTable = add(add(sampleDetails, 'div', '', 'vulnerabilities-result'), 'table');
+  const columnHeaders = add(add(sampleTable, 'thead'), 'tr');
+  for (const title of ['측정 시각', 'CPU 사용률', '메모리 사용률']) add(columnHeaders, 'th', title).scope = 'col';
+  const sampleRows = add(sampleTable, 'tbody');
+
+  const journal = add(lower, 'section', '', 'card');
+  add(journal, 'h4', '네트워크 구성과 Windows 기록');
+  add(journal, 'h5', '이 PC의 네트워크 구성');
+  const networkConfig = add(journal, 'p');
+  add(journal, 'h5', 'Windows 기록 · System·Application');
+  const windowsRecord = add(journal, 'p');
+  add(journal, 'p', '경고·오류 건수는 Windows 운영 상태 참고용입니다. 침해·공격 여부는 별도 근거로 확인해야 합니다.', 'muted');
+  add(journal, 'h5', 'PC 조회 내역');
+  const log = add(journal, 'ul', '', 'plain-list');
+
+  const nonnegative = value => Number.isFinite(value) && value >= 0;
+  const part = (value, total) => nonnegative(value) && Number.isFinite(total) && total > 0 && value <= total;
+  const count = value => Number.isSafeInteger(value) && value >= 0;
+
+  function unavailable(metric) {
+    const reasons = {
+      permission_denied: '이 항목을 읽을 권한이 없습니다.',
+      unsupported: '이 운영체제에서는 조회할 수 없습니다.',
+      timeout: '이 항목의 조회 시간이 초과됐습니다.',
+    };
+    return { value: '확인 불가', detail: Object.hasOwn(reasons, metric?.reason) ? reasons[metric.reason] : '응답에서 값을 확인하지 못했습니다.' };
+  }
+
+  function readSample(data) {
+    const at = typeof data?.measuredAt === 'string' ? Date.parse(data.measuredAt) : NaN;
+    if (data?.schema !== 'aleph.on.pc-status.v1' || data.source !== 'local-pc' || !Number.isFinite(at)
+        || Math.abs(Date.now() - at) > 60_000 || at <= lastMeasuredAt) return null;
+
+    const { cpu, memory, disk, network, firewall, events } = data.metrics ?? {};
+    const cpuPercent = cpu?.state === 'ok' && part(cpu.usagePercent, 100) ? cpu.usagePercent : null;
+    const memoryReadable = memory?.state === 'ok' && part(memory.usedBytes, memory.totalBytes);
+    const memoryPercent = memoryReadable ? memory.usedBytes / memory.totalBytes * 100 : null;
+    const diskReadable = disk?.state === 'ok' && part(disk.freeBytes, disk.totalBytes);
+    const networkReadable = network?.state === 'ok' && count(network.interfaceCount) && count(network.ipv4Count);
+    const firewallProfiles = firewall?.state === 'ok' && Array.isArray(firewall.profiles) && firewall.profiles.length === 3
+      ? Object.keys(profiles).map(name => firewall.profiles.find(profile => profile?.name === name && typeof profile.enabled === 'boolean'))
+      : [];
+    const firewallReadable = firewallProfiles.length === 3 && firewallProfiles.every(Boolean);
+    const eventLimit = 5000;
+    const eventStart = typeof events?.since === 'string' ? Date.parse(events.since) : NaN;
+    const eventsReadable = events?.state === 'ok' && count(events.warningCount) && count(events.errorCount)
+      && events.warningCount + events.errorCount <= eventLimit && events.sampleLimit === eventLimit
+      && typeof events.truncated === 'boolean' && Number.isFinite(eventStart) && eventStart <= at;
+    const readings = [
+      cpuPercent === null ? { amount: null, ...unavailable(cpu) } : { amount: cpuPercent, value: percent(cpuPercent) },
+      memoryReadable ? { amount: memory.usedBytes, value: gibibytes(memory.usedBytes) } : { amount: null, ...unavailable(memory) },
+      diskReadable ? { amount: disk.freeBytes, value: gibibytes(disk.freeBytes) } : { amount: null, ...unavailable(disk) },
+    ];
+    const firewallCard = firewallReadable ? {
+      value: `3개 프로필 중 ${firewallProfiles.filter(profile => profile.enabled).length}개 켜짐`,
+      detail: firewallProfiles.map(({ name, enabled }) => `${profiles[name]} ${enabled ? '켜짐' : '꺼짐'}`).join(' · '),
+      measured: `측정 ${time.format(at)}`,
+    } : unavailable(firewall);
+    const networkText = networkReadable
+      ? `인터페이스 ${network.interfaceCount}개 · IPv4 구성 ${network.ipv4Count}개 · 측정 ${time.format(at)}`
+      : `확인 불가 · ${unavailable(network).detail}`;
+    const eventText = eventsReadable
+      ? `최근 24시간 · 경고 ${events.warningCount}건 · 오류 ${events.errorCount}건${events.truncated ? ' · 최근 5,000건만 집계' : ''} · 집계 ${comparedAt(eventStart, at, '기준')}`
+      : `확인 불가 · ${unavailable(events).detail}`;
+    const missing = [
+      ...titles.slice(0, readings.length).filter((_, index) => readings[index].amount === null),
+      !firewallReadable && titles[3],
+      !networkReadable && '네트워크 구성',
+      !eventsReadable && 'Windows 기록',
+    ].filter(Boolean);
+    return { at, cpuPercent, memoryPercent, readings, firewallCard, networkText, eventText, missing };
+  }
+
+  function comparedAt(previous, current, label = '측정') {
+    const a = new Date(previous);
+    const b = new Date(current);
+    const formatter = a.toDateString() !== b.toDateString() ? dateTime
+      : time.format(a) === time.format(b) ? preciseTime : time;
+    return `${label} ${formatter.format(a)} → ${formatter.format(b)}`;
+  }
+
+  function differenceText(change, { unit, divisor, digits }) {
+    const magnitude = Math.abs(change) / divisor;
+    if (magnitude > 0 && magnitude < 10 ** -digits) {
+      return `${(10 ** -digits).toFixed(digits)} ${unit} 미만 ${change > 0 ? '증가' : '감소'}`;
+    }
+    const sign = change > 0 ? '+' : change < 0 ? '−' : '';
+    return `${sign}${magnitude.toFixed(digits)} ${unit}`;
+  }
+
+  function compareReading(current, index, at) {
+    if (current.amount === null) return { value: '확인 불가', detail: `이번 조회 · ${current.detail}` };
+
+    const measured = `현재 측정 ${time.format(at)}`;
+    if (!previousAttempt) return { value: '비교 대기', detail: `${current.value} · 한 번 더 조회하세요.`, measured };
+    if (previousAttempt.failure) return { value: '확인 불가', detail: `직전 조회 · ${previousAttempt.failure}`, measured };
+
+    const previous = previousAttempt.sample.readings[index];
+    if (previous.amount === null) return { value: '확인 불가', detail: `직전 조회 · ${previous.detail}`, measured };
+
+    const format = comparisonUnits[index];
+    return {
+      value: differenceText(current.amount - previous.amount, format),
+      detail: `${format.label} ${previous.value} → ${current.value}`,
+      measured: comparedAt(previousAttempt.sample.at, at),
+    };
+  }
+
+  function showCurrent(state, message, sample) {
+    root.dataset.pcState = state;
+    feedback.className = `state state-${state}`;
+    feedback.textContent = message;
+    const readings = sample ? [
+      ...sample.readings.map((reading, index) => compareReading(reading, index, sample.at)),
+      sample.firewallCard,
+    ] : [];
+    cards.forEach(({ value, detail, measured }, index) => {
+      const reading = readings[index];
+      value.textContent = reading?.value ?? (state === 'loading' ? '조회 중' : state === 'error' ? '확인 불가' : '조회 전');
+      detail.textContent = reading?.detail ?? '';
+      measured.textContent = reading?.measured ?? '';
+      measured.hidden = !reading?.measured;
+    });
+    const pending = state === 'error' ? '확인 불가 · 위 PC 조회 메시지를 확인하세요.'
+      : state === 'loading' ? '조회 중' : '조회 전';
+    networkConfig.textContent = sample?.networkText ?? pending;
+    windowsRecord.textContent = sample?.eventText ?? pending;
+  }
+
+  function showTrend() {
+    trendHint.textContent = samples.length < 2
+      ? '두 번 이상 조회하면 추이가 표시됩니다.'
+      : `실측 이력 · 최근 ${samples.length}개 표본 · CPU는 파란 실선, 메모리는 보라 점선`;
+    chart.hidden = samples.length < 2;
+    sampleDetails.hidden = samples.length === 0;
+    sampleRows.replaceChildren();
+    for (const sample of samples) {
+      const row = add(sampleRows, 'tr');
+      const heading = add(row, 'th');
+      heading.scope = 'row';
+      add(heading, 'time', dateTime.format(sample.at)).dateTime = new Date(sample.at).toISOString();
+      add(row, 'td', sample.cpuPercent === null ? '확인 불가' : percent(sample.cpuPercent));
+      add(row, 'td', sample.memoryPercent === null ? '확인 불가' : percent(sample.memoryPercent));
+    }
+    if (chart.hidden) return;
+
+    const ctx = chart.getContext('2d');
+    if (!ctx) return;
+    const left = 52;
+    const right = chart.width - 16;
+    const top = 12;
+    const bottom = chart.height - 30;
+    const first = samples[0].at;
+    const last = samples.at(-1).at;
+    const x = at => left + (at - first) / (last - first) * (right - left);
+    const y = value => bottom - value / 100 * (bottom - top);
+    ctx.clearRect(0, 0, chart.width, chart.height);
+    ctx.font = '14px system-ui';
+    ctx.fillStyle = '#45556a';
+    ctx.strokeStyle = '#ccd5e1';
+    ctx.lineWidth = 1;
+    for (const value of [0, 50, 100]) {
+      ctx.fillText(`${value}%`, 0, y(value) + 4);
+      ctx.beginPath();
+      ctx.moveTo(left, y(value));
+      ctx.lineTo(right, y(value));
+      ctx.stroke();
+    }
+    ctx.fillText(time.format(first), left, chart.height - 8);
+    ctx.textAlign = 'right';
+    ctx.fillText(time.format(last), right, chart.height - 8);
+    ctx.textAlign = 'left';
+    for (const [key, color, dash] of [['cpuPercent', '#2357c6', []], ['memoryPercent', '#6b3fb3', [8, 6]]]) {
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash(dash);
+      ctx.beginPath();
+      let previousAvailable = false;
+      for (const sample of samples) {
+        const value = sample[key];
+        if (value !== null) {
+          if (previousAvailable) ctx.lineTo(x(sample.at), y(value));
+          else ctx.moveTo(x(sample.at), y(value));
+        }
+        previousAvailable = value !== null;
+      }
+      ctx.stroke();
+      for (const sample of samples) {
+        if (sample[key] === null) continue;
+        ctx.beginPath();
+        ctx.arc(x(sample.at), y(sample[key]), 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.setLineDash([]);
+  }
+
+  function remember(at, message) {
+    records.unshift({ at, message });
+    records.length = Math.min(records.length, capacity);
+    log.replaceChildren();
+    for (const record of records) {
+      const row = add(log, 'li');
+      add(row, 'span', record.message, 'item-title');
+      add(row, 'time', time.format(record.at), 'muted').dateTime = new Date(record.at).toISOString();
+    }
+  }
+
+  function showFailure(reason, nextAction = '「다시 조회」를 눌러 확인하세요.') {
+    previousAttempt = { failure: reason };
+    showCurrent('error', `PC 조회 실패 · ${reason} ${nextAction}`);
+    remember(Date.now(), reason);
+  }
+
+  refresh.addEventListener('click', async () => {
+    if (refresh.getAttribute('aria-disabled') === 'true') return;
+    refresh.setAttribute('aria-disabled', 'true');
+    refresh.textContent = '조회 중…';
+    grid.setAttribute('aria-busy', 'true');
+    lower.setAttribute('aria-busy', 'true');
+    showCurrent('loading', '조회 중… 이 PC의 상태를 읽고 있습니다.');
+    try {
+      const response = await api.get('/api/pc/status');
+      const sample = response?.ok === true ? readSample(response.data) : null;
+      if (!sample) {
+        const code = response?.error?.code;
+        const message = response?.ok ? '응답의 실측 출처 또는 측정 시각을 확인할 수 없습니다.'
+          : code === 'NOT_ALLOWED' ? '이 앱 버전에서는 학생 PC 조회를 지원하지 않습니다.'
+            : ['TIMEOUT', 'REQUEST_TIMEOUT'].includes(code) ? 'PC 조회 시간이 초과됐습니다.'
+              : '이번 PC 상태를 확인하지 못했습니다.';
+        showFailure(message, code === 'NOT_ALLOWED' ? '제공 카드 「내 PC 상태」에서 확인하세요.' : undefined);
+        return;
+      }
+      const measuredAt = dateTime.format(sample.at);
+      const summary = sample.missing.length === titles.length + 2 ? '모든 항목 확인 불가'
+        : sample.missing.length ? '일부 항목 확인 불가' : '표시 항목 모두 조회';
+      const nextAction = sample.missing.length
+        ? ` · ${sample.missing.join(', ')}. 해당 항목의 이유를 확인한 뒤 「다시 조회」를 누르세요.` : '';
+      showCurrent(sample.missing.length ? 'empty' : 'ok', `PC 실측 · ${measuredAt} · ${summary}${nextAction}`, sample);
+      previousAttempt = { sample };
+      lastMeasuredAt = sample.at;
+      remember(sample.at, `PC 실측 · ${summary}${sample.missing.length ? ` · ${sample.missing.join(', ')}` : ''}`);
+      if (sample.cpuPercent !== null || sample.memoryPercent !== null || samples.length) {
+        samples.push(sample);
+        if (samples.length > capacity) samples.shift();
+        showTrend();
+      }
+    } catch {
+      showFailure('이번 PC 상태를 확인하지 못했습니다.');
+    } finally {
+      refresh.textContent = '다시 조회';
+      refresh.removeAttribute('aria-disabled');
+      grid.removeAttribute('aria-busy');
+      lower.removeAttribute('aria-busy');
+    }
+  });
+
+  refresh.disabled = typeof api?.get !== 'function';
+  showCurrent('empty', '아직 조회하지 않았습니다.');
+  if (refresh.disabled) feedback.textContent = '이 앱 버전에서는 학생 PC 조회를 지원하지 않습니다.';
+  showTrend();
+  add(log, 'li', '이 탭에서 조회한 기록이 여기에 쌓입니다.');
+
+  return {
+    root,
+    showMode(mode) {
+      demoNotice.hidden = mode !== 'demo';
+      sdpLabel.textContent = mode === 'disconnected' || mode === 'demo' ? 'SDP 미연결' : 'SDP 상태 확인 불가';
+    },
+  };
+}
+
+export function createStudentView({ api } = {}) {
+  let pcDashboard;
   function appendAiText(parent, tag, text) {
     const element = document.createElement(tag);
     element.textContent = text;
@@ -313,8 +654,11 @@ export function createStudentView() {
       renderList();
       return root;
     },
-    renderStatus({ devices, sessions, notifications, diagnostics }) {
+    renderStatus({ devices, sessions, notifications, diagnostics, mode }) {
       const root = document.createElement('div');
+      pcDashboard ??= createPcDashboard(api);
+      pcDashboard.showMode(mode);
+      root.append(pcDashboard.root);
       const retry = '다시 시도는 위쪽 「다시 불러오기」 버튼을 직접 누르세요.';
       const loadDiagnostics = '제공 도움정보 칸의 「도움정보 불러오기」 버튼을 직접 누르세요.';
       const deviceLabels = { compliant: '보안 기준 충족', noncompliant: '보안 기준 미충족', unknown: '확인 불가' };
